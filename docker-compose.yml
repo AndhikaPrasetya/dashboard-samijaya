@@ -1,0 +1,49 @@
+# One compose file for dev and production. Everything that differs lives in .env (see .env.example).
+# Dev:  docker compose up -d db   (then `npm run dev` on the host, DATABASE_URL points to localhost:${DB_PORT:-5433})
+# Prod: docker compose up -d --build   (keep the *_BIND values on 127.0.0.1; put a reverse proxy with TLS in front of :3000)
+
+# Rotate container logs so a long-running host cannot fill its disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 512m
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kerupuk}
+      # No default on purpose: compose refuses to start without a password.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-kerupuk}
+    ports:
+      # Loopback only, never exposed to the network. Remove this block on a server if you do not need host access.
+      - "${DB_BIND:-127.0.0.1}:${DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 512m
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-kerupuk}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-kerupuk}
+    ports:
+      # Loopback by default: reach it through a reverse proxy. Set APP_BIND=0.0.0.0 only for LAN/dev access.
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

@@ -1,0 +1,137 @@
+// Dashboard Operasional Distributor Kerupuk — skema data
+// Riwayat transaksi bersifat immutable: tidak ada update/delete transaksi.
+// Stok tidak disimpan sebagai snapshot — dihitung dari jumlah pergerakan (lib/stok.ts).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ================= MASTER DATA =================
+
+model Supplier {
+  id        String      @id @default(cuid())
+  nama      String      @unique
+  kontak    String?
+  createdAt DateTime    @default(now())
+  pembelian Pembelian[]
+}
+
+model Pekerja {
+  id             String          @id @default(cuid())
+  nama           String          @unique
+  createdAt      DateTime        @default(now())
+  penggorenganan GorengPekerja[]
+}
+
+model Pembungkus {
+  id           String         @id @default(cuid())
+  nama         String         @unique
+  createdAt    DateTime       @default(now())
+  pembungkusan Pembungkusan[]
+}
+
+model Pedagang {
+  id          String        @id @default(cuid())
+  nama        String        @unique
+  kontak      String?
+  createdAt   DateTime      @default(now())
+  pengambilan Pengambilan[]
+  setoran     Setoran[]
+}
+
+// ================= TRANSAKSI =================
+
+// Stok masuk: kerupuk mentah dari supplier
+model Pembelian {
+  id         String   @id @default(cuid())
+  tanggal    DateTime
+  supplierId String
+  supplier   Supplier @relation(fields: [supplierId], references: [id])
+  jumlahKg   Float
+  hargaTotal Decimal  @db.Decimal(14, 2)
+  catatan    String?
+  createdAt  DateTime @default(now())
+
+  @@index([tanggal])
+}
+
+// Mentah keluar → matang masuk. Upah Rp29.000/kwintal dibagi rata ke pekerja hadir.
+model Penggorengan {
+  id          String          @id @default(cuid())
+  tanggal     DateTime
+  jumlahKg    Float
+  hasilKg     Float
+  catatan     String?
+  totalUpah   Decimal         @db.Decimal(14, 2)
+  makanTotal  Decimal         @db.Decimal(14, 2)
+  airTotal    Decimal         @db.Decimal(14, 2)
+  totalBiaya  Decimal         @db.Decimal(14, 2)
+  pekerja     GorengPekerja[]
+  createdAt   DateTime        @default(now())
+
+  @@index([tanggal])
+}
+
+// Snapshot per pekerja: bagian upah saat itu + makan & air per orang
+model GorengPekerja {
+  id              String       @id @default(cuid())
+  penggorenganId  String
+  penggorengan    Penggorengan @relation(fields: [penggorenganId], references: [id], onDelete: Cascade)
+  pekerjaId       String
+  pekerja         Pekerja      @relation(fields: [pekerjaId], references: [id])
+  nama            String // snapshot nama saat transaksi
+  upah            Decimal      @db.Decimal(12, 2)
+  makan           Decimal      @db.Decimal(12, 2)
+  air             Decimal      @db.Decimal(12, 2)
+
+  @@unique([penggorenganId, pekerjaId])
+}
+
+// Matang keluar → terbungkus masuk. Dasar upah pembungkus (dihitung di luar aplikasi).
+model Pembungkusan {
+  id            String     @id @default(cuid())
+  tanggal       DateTime
+  pembungkusId  String
+  pembungkus    Pembungkus @relation(fields: [pembungkusId], references: [id])
+  jumlahBungkus Int
+  kgDipakai     Float
+  catatan       String?
+  createdAt     DateTime   @default(now())
+
+  @@index([tanggal])
+}
+
+// Terbungkus keluar → piutang pedagang bertambah
+model Pengambilan {
+  id           String    @id @default(cuid())
+  tanggal      DateTime
+  pedagangId   String
+  pedagang     Pedagang  @relation(fields: [pedagangId], references: [id])
+  jumlah2000   Int // bungkus kerupuk Rp2.000
+  jumlah5000   Int // bungkus kerupuk Rp5.000
+  total        Decimal   @db.Decimal(14, 2)
+  catatan      String?
+  createdAt    DateTime  @default(now())
+
+  @@index([tanggal])
+  @@index([pedagangId])
+}
+
+// Setoran pedagang → piutang berkurang (boleh sebagian/penuh)
+model Setoran {
+  id         String   @id @default(cuid())
+  tanggal    DateTime
+  pedagangId String
+  pedagang   Pedagang @relation(fields: [pedagangId], references: [id])
+  nominal    Decimal  @db.Decimal(14, 2)
+  catatan    String?
+  createdAt  DateTime @default(now())
+
+  @@index([tanggal])
+  @@index([pedagangId])
+}
