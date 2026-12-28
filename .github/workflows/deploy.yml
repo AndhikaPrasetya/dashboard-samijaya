@@ -1,0 +1,78 @@
+# Deploy to Dokploy. GitHub is the source of truth for configuration:
+#   Secrets:   POSTGRES_PASSWORD, DOKPLOY_API_KEY
+#   Variables: DOKPLOY_URL (panel base URL, no trailing slash), DOKPLOY_COMPOSE_ID, APP_PORT (optional, default 3010)
+# The job writes the compose Environment in Dokploy (compose.update replaces the WHOLE env text, so every variable the
+# stack needs must be listed below), then triggers compose.deploy and waits for the result. Dokploy pulls the code
+# from GitHub itself, so there is no checkout here. Keep Autodeploy OFF on the Dokploy service, otherwise every push
+# deploys twice and the Dokploy-side deploy can start before this job has updated the env.
+name: Deploy to Dokploy
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+# One deploy at a time; a newer push waits instead of cancelling a deploy that is already running.
+concurrency:
+  group: deploy-dokploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DOKPLOY_URL: ${{ vars.DOKPLOY_URL }}
+      DOKPLOY_COMPOSE_ID: ${{ vars.DOKPLOY_COMPOSE_ID }}
+      DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+      POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+      APP_PORT: ${{ vars.APP_PORT || '3010' }}
+    steps:
+      - name: Check required configuration
+        run: |
+          missing=0
+          for v in DOKPLOY_URL DOKPLOY_COMPOSE_ID DOKPLOY_API_KEY POSTGRES_PASSWORD; do
+            if [ -z "${!v}" ]; then echo "::error::$v is not set"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Update environment in Dokploy
+        run: |
+          set -euo pipefail
+          env_text="POSTGRES_PASSWORD=${POSTGRES_PASSWORD}"$'\n'"APP_PORT=${APP_PORT}"
+          body=$(jq -n --arg id "$DOKPLOY_COMPOSE_ID" --arg env "$env_text" '{composeId: $id, env: $env}')
+          curl -sS --fail-with-body -X POST "$DOKPLOY_URL/api/compose.update" \
+            -H "x-api-key: $DOKPLOY_API_KEY" -H 'Content-Type: application/json' \
+            -d "$body" -o /dev/null
+          echo "Environment updated."
+
+      - name: Trigger deploy
+        run: |
+          set -euo pipefail
+          body=$(jq -n --arg id "$DOKPLOY_COMPOSE_ID" --arg sha "$GITHUB_SHA" \
+            '{composeId: $id, title: "GitHub Actions deploy", description: ("commit " + $sha)}')
+          curl -sS --fail-with-body -X POST "$DOKPLOY_URL/api/compose.deploy" \
+            -H "x-api-key: $DOKPLOY_API_KEY" -H 'Content-Type: application/json' \
+            -d "$body" -o /dev/null
+          echo "Deploy triggered."
+
+      - name: Wait for the deploy to finish
+        run: |
+          set -euo pipefail
+          # Give Dokploy time to flip the status to "running", otherwise we could read the previous "done".
+          sleep 15
+          for i in $(seq 1 60); do
+            status=$(curl -sS --fail-with-body "$DOKPLOY_URL/api/compose.one?composeId=$DOKPLOY_COMPOSE_ID" \
+              -H "x-api-key: $DOKPLOY_API_KEY" | jq -r '.composeStatus // empty')
+            echo "[$i/60] composeStatus=${status:-unknown}"
+            case "$status" in
+              done)  echo "Deploy finished."; exit 0 ;;
+              error) echo "::error::Dokploy reports the deploy failed. Check the Deployments tab in Dokploy."; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Timed out waiting for the deploy."
+          exit 1
